@@ -30,6 +30,7 @@ from obspy import taup
 from obspy.core import event as ObsEvent
 import numpy as np
 
+import json
 import pickle
 import os
 
@@ -290,6 +291,67 @@ class AreaRange(object):
 
     def __str__(self):
         return 'AreaRange from {} to {} and {} to {}'.format(self.xmin(), self.xmax(), self.ymin(), self.ymax())
+
+
+def _request_format(filename, file_format):
+    if file_format is None:
+        return "json" if os.fsdecode(filename).lower().endswith(".json") else "pickle"
+    if file_format not in ("json", "pickle"):
+        raise BadParameter("file_format must be 'json' or 'pickle'")
+    return file_format
+
+
+def _json_default(value):
+    if isinstance(value, Status):
+        return {"level": value.level, "comment": value.comment}
+    if isinstance(value, AttribDict):
+        return dict(value)
+    if isinstance(value, UTCDateTime):
+        # isoformat() would discard the sub-microsecond part.
+        return str(UTCDateTime(ns=value.ns, precision=9))
+    if isinstance(value, np.generic):
+        return value.item()
+    raise TypeError("Cannot encode %s in a request" % type(value).__name__)
+
+
+def _request_time(value):
+    # Parsing fractional seconds via a float can round the last digits.
+    seconds, dot, fraction = value.rstrip("Z").partition(".")
+    if not dot:
+        return UTCDateTime(seconds)
+    if not fraction.isdigit() or len(fraction) > 9:
+        raise ValueError("Invalid fractional seconds in %s" % value)
+    return UTCDateTime(ns=UTCDateTime(seconds).ns + int(fraction.ljust(9, "0")))
+
+
+def _request_line(line):
+    start, end, net, sta, channels, station, event, pick = line
+    event = AttribDict(event)
+    event.time = _request_time(event.time)
+    if pick is not None:
+        pick = AttribDict(pick)
+        pick.time = _request_time(pick.time)
+        # The original JSON prototype omitted 'others' for a single pick.
+        pick.others = [AttribDict(other) for other in (pick.get("others") or [])]
+        for other in pick.others:
+            other.time = _request_time(other.time)
+    return (_request_time(start), _request_time(end), net, sta,
+            [tuple(channel) for channel in channels], AttribDict(station), event, pick)
+
+
+def _load_json_request(stream):
+    request = json.load(stream)
+    if not isinstance(request, dict):
+        raise ValueError("Expected a JSON request object")
+    for key, lines in request.items():
+        if key == "STATUS":
+            status = Status()
+            status.level = lines["level"]
+            status.comment = lines["comment"]
+            request[key] = status
+        else:
+            request[key] = [_request_line(line) for line in lines]
+    return request
 
 
 class BaseBuilder(object):
@@ -1249,13 +1311,16 @@ class BaseBuilder(object):
         plt.show()
 
     @staticmethod
-    def load_request(filename):
+    def load_request(filename, file_format=None):
         '''Load a request from file
         
         Parameters
         ----------
         filename : str
             A filename to read request from
+        file_format : str, optional
+            'json' for .json files, otherwise 'pickle'. Only load trusted
+            pickle files. JSON errors propagate without retrying as pickle.
         Return
         ------
         request
@@ -1264,17 +1329,18 @@ class BaseBuilder(object):
         if filename is None or not os.path.isfile(filename):
             raise Exception("Cannot read file, %s" % filename)
 
-        try:
-            iofile = open(filename, "rb")
-            request = pickle.load(iofile)
-            iofile.close()
-        except:
-            request = None
+        if _request_format(filename, file_format) == "json":
+            with open(filename, encoding="utf-8") as stream:
+                return _load_json_request(stream)
 
-        return request
+        try:
+            with open(filename, "rb") as stream:
+                return pickle.load(stream)
+        except Exception:
+            return None
 
     @staticmethod
-    def save_request(filename, request, overwrite = False):
+    def save_request(filename, request, overwrite=False, file_format=None):
         '''Save a built request to file
         
         Parameters
@@ -1283,8 +1349,11 @@ class BaseBuilder(object):
             The filename to write to.
         request : request
             The request to be written.
-        overwrite : bool, default True
-            If the could should overwrite the file if it exists.
+        overwrite : bool, default False
+            Allow replacing an existing file.
+        file_format : str, optional
+            'json' for .json files, otherwise 'pickle'. An explicit format
+            overrides the file extension.
         '''
         
         if filename is None:
@@ -1296,9 +1365,15 @@ class BaseBuilder(object):
         if request is None:
             raise Exception("Request cannot be empty")
 
-        iofile = open(filename, "wb")
-        pickle.dump(request, iofile)
-        iofile.close()
+        if _request_format(filename, file_format) == "json":
+            # Encode before opening so a conversion error cannot truncate a file.
+            data = json.dumps(request, default=_json_default, ensure_ascii=False,
+                              allow_nan=False, indent=2)
+            with open(filename, "w" if overwrite else "x", encoding="utf-8") as stream:
+                stream.write(data + "\n")
+        else:
+            with open(filename, "wb" if overwrite else "xb") as stream:
+                pickle.dump(request, stream)
 
 
 if __name__ == "__main__":

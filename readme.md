@@ -31,6 +31,29 @@ Also, it should be easy in the future to complement already mass downloaded data
 
 There are two different builders, the FDSNBuilder that is a complete FDSN builder and an ArcLinkFDSNBuilder, that reads events from FDSN and metadata from ArcLink server.
 
+## Saving and reloading requests
+
+Use a .json file to inspect the station, channel and UTC time windows
+before downloading. For a request returned by a builder:
+
+```python
+from fetchtool.BaseBuilder import BaseBuilder
+
+BaseBuilder.save_request("request.json", request)
+restored = BaseBuilder.load_request("request.json")
+BaseBuilder.show_request(restored)
+```
+
+JSON files use UTF-8 and UTC timestamps. Each group contains the same
+eight fields per line as the in-memory request. Loading restores the
+status, channel tuples, metadata and picks, including additional arrivals.
+
+Other extensions (including .rq) keep the existing pickle format. Pass
+`file_format="json"` or `file_format="pickle"` to both methods to override
+the extension. Use the latter for old pickle files named with a .json suffix.
+Only load pickle files from trusted sources. Invalid JSON never falls back
+to pickle. Saving to an existing file requires `overwrite=True`.
+
 ## Downloader
 
 The Downloader main module just download the data, but it needs the fetchers. There are available two different fetchers, a FDSN fetcher and an SCc3ArclinkFetcher that get data from an ArcLink server.
